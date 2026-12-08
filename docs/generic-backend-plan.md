@@ -45,7 +45,7 @@ Treat "verified" as checked in source; "inferred" still needs confirming.
 
 **`cIGZGDriver`**
 - Two header copies exist. `vendor/gzcom-dll/gzcom-dll/include/cIGZGDriver.h` is the one RS
-  builds against. `C:\Users\caspe\CLionProjects\scgl\scd3d11\cIGZGDriver.h` is SCD3D11's copy,
+  builds against. `C:\Users\caspe\CLionProjects\scd3d11\scd3d11\cIGZGDriver.h` is SCD3D11's copy,
   annotated with Windows vtable offsets. It also notes that MSVC lays out same-name virtual
   overloads in reverse declaration order (`TexStageCombine`, `SetViewport`). Before calling any
   overloaded method, check RS's copy against the annotated one. A wrong slot calls the wrong
@@ -66,7 +66,7 @@ Treat "verified" as checked in source; "inferred" still needs confirming.
 - `SetViewport(x, y, w, h)` sets both viewport and scissor in SCD3D11
   (`cGDriver_Viewport.cpp:626`). Its Y is bottom-left and the native DX driver converts it.
   `GetViewport` returns left/top/right/bottom.
-- The full contract inventory is `C:\Users\caspe\CLionProjects\scgl\docs\d3d11-contract-inventory.md`
+- The full contract inventory is `C:\Users\caspe\CLionProjects\scd3d11\docs\d3d11-contract-inventory.md`
   (local only; gitignored there). Read its "Frame", "Textures", "Vertex", "Matrices" and
   "Render state" sections before step 5.
 
