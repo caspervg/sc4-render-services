@@ -51,6 +51,8 @@ Render queue:
 
 Texture API:
 - `CreateTexture` stores RGBA32 source pixels and returns an `ImGuiTextureHandle`.
+- `CreateTextureNoCopy` (API 6) makes the driver texture at once and stores no pixels. Call it
+  inside the ImGui frame. When the driver loses the texture, `GetTextureID` returns `nullptr`.
 - `GetTextureID` returns the driver's texture name as an opaque `void*` for `ImGui::Image()`,
   or `nullptr` if the device is lost or the handle is stale. The same handle can texture world
   drawing through `SC4WorldStyle::texture`.

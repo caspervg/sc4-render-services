@@ -69,6 +69,8 @@ public:
 
     bool GetActiveDriverInfo(SC4GraphicsDriverInfo& out) const override;
 
+    ImGuiTextureHandle CreateTextureNoCopy(const ImGuiTextureDesc& desc) override;
+
     template <typename Fn>
     bool QueueRenderLambda(Fn&& fn) {
         using FnType = std::decay_t<Fn>;
@@ -106,7 +108,7 @@ private:
         uint32_t width;
         uint32_t height;
         uint32_t creationGeneration;
-        std::vector<uint8_t> sourceData;       // RGBA32 pixel data for recreation
+        std::vector<uint8_t> sourceData;       // RGBA32 pixel data for recreation, empty for CreateTextureNoCopy
         uint32_t driverTexture;                // cIGZGDriver texture name, 0 until created
         bool needsRecreation;
         bool pendingDestroy;
