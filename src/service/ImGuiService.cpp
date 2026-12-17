@@ -67,6 +67,20 @@ namespace {
         return true;
     }
 
+    bool IsValidTextureDesc(const char* operation, const ImGuiTextureDesc& desc) {
+        if (desc.width == 0 || desc.height == 0 || !desc.pixels) {
+            LOG_ERROR("{}: invalid parameters (width={}, height={}, pixels={})", operation, desc.width, desc.height,
+                      static_cast<const void*>(desc.pixels));
+            return false;
+        }
+        // width * height * 4 must not overflow
+        if (desc.height > SIZE_MAX / desc.width || static_cast<size_t>(desc.width) * desc.height > SIZE_MAX / 4) {
+            LOG_ERROR("{}: texture too large (width={}, height={})", operation, desc.width, desc.height);
+            return false;
+        }
+        return true;
+    }
+
 }
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -883,28 +897,10 @@ ImGuiTextureHandle ImGuiService::CreateTexture(const ImGuiTextureDesc& desc) {
         return ImGuiTextureHandle{0, 0};
     }
 
-    // Validate parameters
-    if (desc.width == 0 || desc.height == 0 || !desc.pixels) {
-        LOG_ERROR("ImGuiService::CreateTexture: invalid parameters (width={}, height={}, pixels={})",
-                  desc.width, desc.height, static_cast<const void*>(desc.pixels));
+    if (!IsValidTextureDesc("ImGuiService::CreateTexture", desc)) {
         return ImGuiTextureHandle{0, 0};
     }
-
-    // Check for potential integer overflow in size calculation
-    // Ensure width * height doesn't overflow when computing pixel count
-    if (desc.height > SIZE_MAX / desc.width) {
-        LOG_ERROR("ImGuiService::CreateTexture: dimensions would overflow (width={}, height={})",
-                  desc.width, desc.height);
-        return ImGuiTextureHandle{0, 0};
-    }
-
     const size_t pixelCount = static_cast<size_t>(desc.width) * desc.height;
-
-    // Ensure pixelCount * 4 doesn't overflow when computing byte size
-    if (pixelCount > SIZE_MAX / 4) {
-        LOG_ERROR("ImGuiService::CreateTexture: texture too large ({} pixels)", pixelCount);
-        return ImGuiTextureHandle{0, 0};
-    }
 
     uint32_t currentGen = deviceGeneration_.load(std::memory_order_acquire);
 
@@ -946,6 +942,37 @@ ImGuiTextureHandle ImGuiService::CreateTexture(const ImGuiTextureDesc& desc) {
     return ImGuiTextureHandle{textureId, currentGen};
 }
 
+ImGuiTextureHandle ImGuiService::CreateTextureNoCopy(const ImGuiTextureDesc& desc) {
+    if (!IsRenderThreadCallAllowed_("ImGuiService::CreateTextureNoCopy", false) ||
+        !IsValidTextureDesc("ImGuiService::CreateTextureNoCopy", desc) || !inFrame_ || !rendererReady_ ||
+        deviceLost_) {
+        return ImGuiTextureHandle{0, 0};
+    }
+
+    ManagedTexture tex;
+    tex.width = desc.width;
+    tex.height = desc.height;
+    tex.driverTexture = ImGui_ImplGZGDriver_CreateTexture(desc.pixels, static_cast<int>(desc.width),
+                                                          static_cast<int>(desc.height));
+    if (tex.driverTexture == 0) {
+        LOG_WARN("ImGuiService::CreateTextureNoCopy: driver texture creation failed ({}x{})", desc.width,
+                 desc.height);
+        return ImGuiTextureHandle{0, 0};
+    }
+    tex.creationGeneration = deviceGeneration_.load(std::memory_order_acquire);
+
+    std::lock_guard lock(texturesMutex_);
+    tex.id = nextTextureId_++;
+    if (tex.id == 0) {
+        LOG_ERROR("ImGuiService::CreateTextureNoCopy: texture ID space exhausted");
+        ImGui_ImplGZGDriver_DestroyTexture(tex.driverTexture);
+        return ImGuiTextureHandle{0, 0};
+    }
+    const ImGuiTextureHandle handle{tex.id, tex.creationGeneration};
+    textures_.emplace(tex.id, std::move(tex));
+    return handle;
+}
+
 void* ImGuiService::GetTextureID(const ImGuiTextureHandle handle) {
     if (!IsRenderThreadCallAllowed_("ImGuiService::GetTextureID", false)) {
         return nullptr;
@@ -982,9 +1009,9 @@ void* ImGuiService::GetTextureID(const ImGuiTextureHandle handle) {
         tex.needsRecreation = true;
     }
 
-    // Recreate the driver texture if needed
+    // Recreate the driver texture if needed. A CreateTextureNoCopy texture has no pixels for that.
     if (tex.needsRecreation || tex.driverTexture == 0) {
-        if (!CreateDriverTexture_(tex)) {
+        if (tex.sourceData.empty() || !CreateDriverTexture_(tex)) {
             return nullptr;
         }
     }
@@ -1006,6 +1033,9 @@ void ImGuiService::ReleaseTexture(ImGuiTextureHandle handle) {
             tex.pendingDestroy = true;
             tex.needsRecreation = false;
             pendingTextureReleaseIds_.push_back(handle.id);
+            // Draws already queued need only the driver texture. Free the copy now: the game
+            // can load a city before the next frame.
+            std::vector<uint8_t>().swap(tex.sourceData);
         }
     }
 

@@ -136,4 +136,12 @@ public:
     /// Returns false while the game has not created its driver yet. The strings stay valid until
     /// the driver changes or the service shuts down.
     virtual bool GetActiveDriverInfo(SC4GraphicsDriverInfo& out) const = 0;
+
+    /// Like CreateTexture, but makes the driver texture at once and keeps no copy of the pixels
+    /// (API 6). Call it inside the ImGui frame, for example from a QueueRender callback. Returns
+    /// {0, 0} when the driver cannot make the texture now: try again on a later frame.
+    /// Without the copy the service cannot make the texture again. When the driver loses it,
+    /// GetTextureID returns nullptr: create it again from your own pixels. A large texture made
+    /// with CreateTexture costs its size twice in the 32-bit game process.
+    virtual ImGuiTextureHandle CreateTextureNoCopy(const ImGuiTextureDesc& desc) = 0;
 };

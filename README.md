@@ -439,6 +439,12 @@ service->ReleaseTexture(handle);
 `ImTextureID`. `ImGuiTextureDesc::useSystemMemory` is ignored: the driver decides where the
 texture lives.
 
+`CreateTexture` keeps a copy of the pixels, so a texture costs its size twice in the 32-bit game
+process. For large textures that you can load again, call `CreateTextureNoCopy` (API 6, check
+`GetApiVersion() >= 6`) inside the ImGui frame, for example from a `QueueRender` callback. It
+makes the driver texture at once and keeps no copy. When the driver loses the texture,
+`GetTextureID` returns `nullptr`: create it again from your own pixels.
+
 #### Device Generation Pattern
 
 When the graphics device is reset, the device generation increments and old texture handles
