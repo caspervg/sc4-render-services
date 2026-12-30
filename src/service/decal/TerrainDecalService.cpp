@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "GZServPtrs.h"
+#include "TerrainPaintStyleAbi.h"
 #include "cIGZMessage2.h"
 #include "cIGZMessage2Standard.h"
 #include "cIGZPersistDBSegment.h"
@@ -514,7 +515,7 @@ bool TerrainDecalService::CreatePaint(const TerrainPaintShape& shape,
                                       TerrainPaintId* const outId)
 {
     TerrainPaintStats::EditScope measure("CreatePaint", nextPaintId_);
-    if (!style || !outId || styleSize < kTerrainPaintStyleSizeV1) {
+    if (!style || !outId || !TerrainPaintStyleAbi::IsKnownSize(styleSize)) {
         return false;
     }
     if (!PaintsAvailable_()) {
@@ -527,7 +528,7 @@ bool TerrainDecalService::CreatePaint(const TerrainPaintShape& shape,
     }
 
     PaintRecord record{};
-    record.data.style = CopyFromCaller(style, styleSize);
+    record.data.style = TerrainPaintStyleAbi::Read(style, styleSize);
     std::string error;
     if (!ValidateStyle(record.data.style, error)) {
         LOG_WARN("TerrainDecalService: CreatePaint: {}", error);
@@ -613,11 +614,11 @@ bool TerrainDecalService::SetPaintStyle(const TerrainPaintId id, const TerrainPa
 {
     TerrainPaintStats::EditScope measure("SetPaintStyle", id.value);
     const auto it = paints_.find(id.value);
-    if (it == paints_.end() || !style || styleSize < kTerrainPaintStyleSizeV1) {
+    if (it == paints_.end() || !style || !TerrainPaintStyleAbi::IsKnownSize(styleSize)) {
         return false;
     }
 
-    TerrainPaintStyle validated = CopyFromCaller(style, styleSize);
+    TerrainPaintStyle validated = TerrainPaintStyleAbi::Read(style, styleSize);
     std::string error;
     if (!ValidateStyle(validated, error)) {
         LOG_WARN("TerrainDecalService: SetPaintStyle for {}: {}", id.value, error);
@@ -655,10 +656,10 @@ bool TerrainDecalService::SetPaintStyle(const TerrainPaintId id, const TerrainPa
 bool TerrainDecalService::GetPaintStyle(const TerrainPaintId id, TerrainPaintStyle* const outStyle, const uint32_t styleSize) const
 {
     const auto it = paints_.find(id.value);
-    if (it == paints_.end() || !outStyle || styleSize < kTerrainPaintStyleSizeV1) {
+    if (it == paints_.end() || !outStyle || !TerrainPaintStyleAbi::IsKnownSize(styleSize)) {
         return false;
     }
-    CopyToCaller(it->second.data.style, outStyle, styleSize);
+    TerrainPaintStyleAbi::Write(it->second.data.style, outStyle, styleSize);
     return true;
 }
 

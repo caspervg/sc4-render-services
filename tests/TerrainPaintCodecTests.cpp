@@ -14,6 +14,7 @@
 #include "service/decal/ClippedTerrainDecalRenderer.h"
 #include "service/decal/TerrainDecalSidecarCodec.h"
 #include "service/decal/TerrainPaintCodec.h"
+#include "service/decal/TerrainPaintStyleAbi.h"
 
 using TerrainPaintCodec::PaintSnapshot;
 
@@ -474,8 +475,28 @@ namespace
     }
 }
 
+// A plugin built against Render Services 0.9.2 passes a 200 byte style.
+void TestOldPaintStyle()
+{
+    namespace Abi = TerrainPaintStyleAbi;
+    alignas(TerrainPaintStyle) unsigned char old[Abi::kSizeV0 + 4]{};
+    TerrainPaintStyle style{};
+    style.textureCount = 2;
+    style.textures[1].weight = 3.0f;
+    style.opacity = 0.5f;
+    style.wearSeed = 7;
+    std::memset(old + Abi::kSizeV0, 0xAB, 4);
+    Abi::Write(style, reinterpret_cast<TerrainPaintStyle*>(old), Abi::kSizeV0);
+    CHECK(old[Abi::kSizeV0] == 0xAB);
+    const TerrainPaintStyle read = Abi::Read(reinterpret_cast<const TerrainPaintStyle*>(old), Abi::kSizeV0);
+    CHECK(read.textureCount == 2 && read.textures[1].weight == 3.0f);
+    CHECK(read.opacity == 0.5f && read.wearSeed == 7 && read.layer == TerrainPaintLayer::OverLots);
+    CHECK(Abi::IsKnownSize(Abi::kSizeV0) && !Abi::IsKnownSize(Abi::kSizeV0 + 4));
+}
+
 int main()
 {
+    TestOldPaintStyle();
     OldRecordLoads();
     LayerRecordLoads();
     RoundTrip();
