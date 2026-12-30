@@ -30,6 +30,12 @@
 !define SERVICE_REG_KEY "Software\SC4RenderServices"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SC4RenderServices"
 
+; ssign is on PATH and logged in while a release is signed.
+!ifdef SIGN
+  !finalize 'ssign -n "${APP_NAME}" "%1"' = 0
+  !uninstfinalize 'ssign -n "${APP_NAME}" "%1"' = 0
+!endif
+
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${INSTALLER_OUTPUT}"
 Unicode True

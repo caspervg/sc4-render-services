@@ -1,9 +1,9 @@
 name: Release
 
-# Builds and attests the release zip for a vMAJOR.MINOR.PATCH tag with memo33/sc4-dll-actions, and
+# Builds, signs and attests the release zip for a vMAJOR.MINOR.PATCH tag with sc4-dll-actions, and
 # leaves it in a draft release. Check a download with:
 #   gh attestation verify <file> --repo caspervg/sc4-render-services --deny-self-hosted-runners \
-#     --signer-repo memo33/sc4-dll-actions --signer-digest c7aa3d2d748a9bd52a573a79f1f6ba78dde6f25f
+#     --signer-repo caspervg/sc4-dll-actions --signer-digest 4adcb33b68b3163e57be969f34684adc40251cf9
 
 on:
   push:
@@ -35,39 +35,42 @@ jobs:
 
   build:
     needs: check
-    # Head of its v1 branch on 2026-11-22. Change --signer-digest above with the pin.
-    uses: memo33/sc4-dll-actions/.github/workflows/attested-build.yaml@c7aa3d2d748a9bd52a573a79f1f6ba78dde6f25f
+    # Our fork of memo33/sc4-dll-actions, branch feat/certum-signing, which adds the Certum signature.
+    # Change --signer-digest above with the pin.
+    uses: caspervg/sc4-dll-actions/.github/workflows/attested-build.yaml@4adcb33b68b3163e57be969f34684adc40251cf9
     with:
       build-os: windows-2022
       install-cmake: true
       build-script: |
         $PSNativeCommandUseErrorActionPreference = $true
         $version = '${{ needs.check.outputs.version }}'
-        # NSIS 3.11, pinned by hash, run from its zip without installing.
-        $nsisZip = Join-Path $env:RUNNER_TEMP 'nsis-3.11.zip'
-        curl.exe -sSfL -o $nsisZip 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11.zip'
-        if ((Get-FileHash -Algorithm SHA256 $nsisZip).Hash -ne 'C7D27F780DDB6CFFB4730138CD1591E841F4B7EDB155856901CDF5F214394FA1') {
-          throw 'nsis-3.11.zip does not match its pinned SHA-256'
-        }
-        Expand-Archive $nsisZip -DestinationPath $env:RUNNER_TEMP
-        $makensis = Join-Path $env:RUNNER_TEMP 'nsis-3.11\makensis.exe'
         cmake --preset vs2022-win32-release -DSC4RS_BUILD_SAMPLES=ON '-DSC4RS_RELEASE_VERSION=${{ github.ref_name }}'
         cmake --build --preset vs2022-win32-release-all
 
         $dll = 'cmake-build-release-visual-studio/Release/SC4RenderServices.dll'
         $out = New-Item -ItemType Directory -Force -Path release-package
-        Push-Location dist
-        & $makensis "/DAPP_VERSION=$version" `
-          "/DINSTALLER_OUTPUT=..\release-package\SC4RenderServices-$version-Setup.exe" `
-          '/DRENDER_SERVICES_DLL_PATH=..\cmake-build-release-visual-studio\Release\SC4RenderServices.dll' `
-          '/DRENDER_SERVICES_INI_PATH=..\SC4RenderServices.ini' SC4RenderServicesInstaller.nsi
-        Pop-Location
+        ./tools/build-installer.ps1 -Version $version -Dll $dll -Out $out
         Copy-Item $dll, dist/README.txt, LICENSE.txt, dist/THIRD_PARTY_NOTICES.txt -Destination $out
         python tools/make-sbom.py --dll $dll --version '${{ github.ref_name }}' --output (Join-Path $out 'SC4RenderServices.spdx.json')
       build-output: release-package
       artifact-name: sc4-render-services-${{ needs.check.outputs.version }}-win32-release.zip
       attestation-subject-path: SC4RenderServices.dll
       prerelease: ${{ contains(github.ref_name, '-') }}
+      # Tagged builds sign the DLL, then build the installer again with it and sign that too. The secrets
+      # live in this environment, which only the signing job can read.
+      certum-environment: release-signing
+      certum-cert-sha1: 45BC245CAEF017B93544E528F1C28A5E14C5E891
+      certum-post-sign-script: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        $src = Join-Path $env:RUNNER_TEMP 'src'
+        git init -q $src
+        git -C $src fetch -q --depth 1 https://github.com/${{ github.repository }} ${{ github.sha }}
+        git -C $src checkout -q FETCH_HEAD
+        & "$src/tools/build-installer.ps1" -Version '${{ needs.check.outputs.version }}' -Dll SC4RenderServices.dll -Out . -Sign
+      certum-post-sign-files: '*-Setup.exe'
+    secrets:
+      CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+      CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
     permissions:
       id-token: write
       attestations: write

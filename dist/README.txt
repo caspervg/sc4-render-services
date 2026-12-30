@@ -8,6 +8,9 @@ This release archive contains:
 - THIRD_PARTY_NOTICES.txt
 - SC4RenderServices.spdx.json, the SBOM
 
+The DLL and the installer are signed with a Certum code signing certificate. Their Properties window in
+Windows shows the signer as "Open Source Developer Casper Van Gheluwe".
+
 Installation:
 1. Run the included installer.
 2. Select your SimCity 4 game root (the folder that contains "Apps"). The installer only uses it
