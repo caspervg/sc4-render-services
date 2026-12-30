@@ -1,3 +1,8 @@
+// The camera header includes Windows.h.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include "ClippedTerrainDecalRenderer.h"
 
 #include <algorithm>
@@ -14,6 +19,9 @@
 #include <vector>
 
 #include "cIGZGDriver.h"
+#include "cIS3DTextureBindingFactory.h"
+#include "GZServPtrs.h"
+#include "sample/camera-view-input/SC4CameraControlLayout.hpp"
 #include "SC4DrawContextAccess.h"
 #include "TerrainPaintMesh.h"
 #include "TerrainPaintStats.h"
@@ -134,6 +142,35 @@ namespace
         uint32_t slotFlags = 0;
     };
 
+    // SC4 has a texture for each zoom level: the last digit of the ID is 0 to 4, 5 to 9 or A to E, from far
+    // to close. The game binds one texture per overlay at every zoom and without mipmaps, so it looks noisy
+    // from far away. Only an ID of the closest zoom is swapped.
+    [[nodiscard]] constexpr uint32_t TextureForZoom(const uint32_t instance, const int zoom) noexcept
+    {
+        const uint32_t digit = instance & 0xFu;
+        const bool closest = digit == 0x4u || digit == 0x9u || digit == 0xEu;
+        return closest && zoom >= 0 && zoom < 4 ? instance - static_cast<uint32_t>(4 - zoom) : instance;
+    }
+    static_assert(TextureForZoom(0x12344, 0) == 0x12340 && TextureForZoom(0x1234E, 2) == 0x1234C);
+    static_assert(TextureForZoom(0x12349, 4) == 0x12349 && TextureForZoom(0x12343, 0) == 0x12343);
+
+    // What a draw binds for a single texture, and what DrawDecals bound, to put back.
+    struct TextureSwap
+    {
+        uint32_t draw = 0;
+        uint32_t bound = 0;
+    };
+
+    [[nodiscard]] const uint32_t* BindingNames(const std::byte* const binding) noexcept
+    {
+        return binding ? DrawContextAccess::ReadField<const uint32_t*>(binding, 0) : nullptr;
+    }
+
+    [[nodiscard]] uint32_t BindingFrames(const std::byte* const binding) noexcept
+    {
+        return BindingNames(binding) ? DrawContextAccess::ReadField<uint32_t>(binding, 4) : 0u;
+    }
+
     // The frames of a paint overlay's texture its cells pick from. frames <= 1 draws as a single
     // texture, with what DrawDecals bound.
     struct FrameTextures
@@ -146,14 +183,13 @@ namespace
     // mask: the frames allowed.
     [[nodiscard]] FrameTextures ReadFrameTextures(const HookAddresses& addresses,
                                                   const uint32_t mask,
-                                                  const std::byte* const slotBase) noexcept
+                                                  const std::byte* const binding) noexcept
     {
         if (mask <= 1u || !addresses.setTexture) {
             return {};
         }
-        const auto* const binding = DrawContextAccess::ReadField<const std::byte*>(slotBase, kSlotTextureBindingOffset);
-        const auto* const names = binding ? DrawContextAccess::ReadField<const uint32_t*>(binding, 0) : nullptr;
-        const uint32_t count = names ? DrawContextAccess::ReadField<uint32_t>(binding, 4) : 0u;
+        const uint32_t* const names = BindingNames(binding);
+        const uint32_t count = BindingFrames(binding);
         const uint32_t frames = mask & (count >= 32u ? ~0u : (1u << count) - 1u);
         return frames > 1u ? FrameTextures{frames, names, count} : FrameTextures{};
     }
@@ -996,7 +1032,8 @@ namespace
                     const DrawSetup& setup,
                     const std::vector<PackedTerrainVertex>& vertices,
                     const std::span<const PaintDrawCache::FrameRange> frameRanges = {},
-                    const FrameTextures& frameTextures = {})
+                    const FrameTextures& frameTextures = {},
+                    const TextureSwap swap = {})
     {
         const HookAddresses& addresses = *request.addresses;
         SC4DrawContext* const context = request.drawContext;
@@ -1030,12 +1067,18 @@ namespace
         }
         const auto drawPrims = reinterpret_cast<DrawPrimsFn>(addresses.drawPrims);
         uint32_t drawCalls = 1;
+        const auto setTexture = reinterpret_cast<SetTextureFn>(addresses.setTexture);
         if (frameRanges.empty() || !frameTextures.names) {
+            if (swap.draw != swap.bound) {
+                setTexture(context, swap.draw, 0);
+            }
             drawPrims(context, kPrimTypeTriangleList, kTerrainVertexFormat, static_cast<uint32_t>(vertices.size()),
                       vertices.data());
+            if (swap.draw != swap.bound) {
+                setTexture(context, swap.bound, 0);
+            }
         }
         else {
-            const auto setTexture = reinterpret_cast<SetTextureFn>(addresses.setTexture);
             drawCalls = 0;
             for (const PaintDrawCache::FrameRange& range : frameRanges) {
                 if (range.frame < frameTextures.count) {
@@ -1045,8 +1088,7 @@ namespace
                               vertices.data() + range.first);
                 }
             }
-            // What DrawDecals bound.
-            setTexture(context, frameTextures.names[0], 0);
+            setTexture(context, swap.bound, 0);
         }
         if (request.aroundDraw) {
             request.aroundDraw(request.aroundDrawUserData, context, false);
@@ -1113,6 +1155,52 @@ namespace TerrainDecal
         source_ = source;
     }
 
+    void ClippedTerrainDecalRenderer::ReleaseZoomTextures() noexcept
+    {
+        using ReleaseFn = uint32_t(__thiscall*)(cS3DTextureBinding*);
+        for (const auto& [key, binding] : zoomBindings_) {
+            if (binding) {
+                reinterpret_cast<ReleaseFn>(releaseTextureBinding_)(binding);
+            }
+        }
+        zoomBindings_.clear();
+    }
+
+    const std::byte* ClippedTerrainDecalRenderer::ZoomBinding(const cGZPersistResourceKey& key,
+                                                             const DrawRequest& request,
+                                                             const std::byte* const slotBinding)
+    {
+        const HookAddresses& addresses = *request.addresses;
+        if (!addresses.releaseTextureBinding || !addresses.setTexture) {
+            return nullptr;
+        }
+        const SC4CameraControlLayout* const camera = SC4CameraControl::GetActiveCameraControl();
+        const uint32_t instance = camera ? TextureForZoom(key.instance, camera->zoom) : key.instance;
+        if (instance == key.instance) {
+            return nullptr;
+        }
+
+        const std::array<uint32_t, 3> id{key.type, key.group, instance};
+        auto it = zoomBindings_.find(id);
+        if (it == zoomBindings_.end()) {
+            const cIS3DTextureBindingFactoryPtr factory;
+            if (!factory) {
+                return nullptr;
+            }
+            cS3DTextureBinding* binding = nullptr;
+            factory->GetBinding(cGZPersistResourceKey(key.type, key.group, instance), &binding);
+            releaseTextureBinding_ = addresses.releaseTextureBinding;
+            it = zoomBindings_.emplace(id, binding).first;
+            // Loading can bind another texture in the driver behind the draw context. Bind again.
+            if (BindingFrames(slotBinding) > 0) {
+                const auto setTexture = reinterpret_cast<SetTextureFn>(addresses.setTexture);
+                setTexture(request.drawContext, 0, 0);
+                setTexture(request.drawContext, BindingNames(slotBinding)[0], 0);
+            }
+        }
+        return reinterpret_cast<const std::byte*>(it->second);
+    }
+
     DrawResult ClippedTerrainDecalRenderer::Draw(const DrawRequest& request)
     {
         if (!options_.enableClippedRendering || !request.addresses || !request.overlaySlotBase || !request.drawContext) {
@@ -1144,6 +1232,16 @@ namespace TerrainDecal
         const HookAddresses& addresses = *request.addresses;
         const TerrainGridDimensions dimensions = ReadTerrainGridDimensions(addresses);
         const TerrainDrawRect drawRect = ClampedDrawRect(slot.rect, dimensions);
+        const auto* const slotBinding =
+            DrawContextAccess::ReadField<const std::byte*>(request.overlaySlotBase, kSlotTextureBindingOffset);
+        const std::byte* drawBinding = isManaged ? ZoomBinding(managed.textureKey, request, slotBinding) : nullptr;
+        // The frame layout is the overlay's own, so a zoom texture must have as many frames.
+        if (!drawBinding || BindingFrames(drawBinding) != BindingFrames(slotBinding)) {
+            drawBinding = slotBinding;
+        }
+        const TextureSwap swap = BindingFrames(slotBinding) > 0
+                                     ? TextureSwap{BindingNames(drawBinding)[0], BindingNames(slotBinding)[0]}
+                                     : TextureSwap{};
         const float* const baseTexTransform = request.activeTexTransform ? request.activeTexTransform : slot.matrix;
 
         thread_local std::vector<PackedTerrainVertex> output;
@@ -1181,7 +1279,7 @@ namespace TerrainDecal
             const uint32_t frameMask = paint.textureIndex < kTerrainPaintMaxTextures
                                            ? paint.style->textureFrameMasks[paint.textureIndex]
                                            : 0u;
-            const FrameTextures frameTextures = ReadFrameTextures(addresses, frameMask, request.overlaySlotBase);
+            const FrameTextures frameTextures = ReadFrameTextures(addresses, frameMask, drawBinding);
 
             // The shadow passes draw again what the decal pass before them laid.
             if (!(shadowRecovery && cache.lastDrawnValid && cache.lastDrawnPass == request.pass)) {
@@ -1252,7 +1350,7 @@ namespace TerrainDecal
                                 : paint.style->depthOffset >= 0 ? paint.style->depthOffset
                                                                 : options_.customDefaultDepthOffset;
             const double submitStart = stats ? TerrainPaintStats::NowMs() : 0.0;
-            const uint32_t drawCalls = Submit(request, setup, *vertices, cache.lastDrawnFrames, frameTextures);
+            const uint32_t drawCalls = Submit(request, setup, *vertices, cache.lastDrawnFrames, frameTextures, swap);
             if (stats) {
                 statsCounters.drawCalls = drawCalls;
                 report(submitStart);
@@ -1341,10 +1439,10 @@ namespace TerrainDecal
         }
         const FrameTextures frameTextures =
             isManaged && overrides.frame > 0 && overrides.frame < 32
-                ? ReadFrameTextures(addresses, 1u << overrides.frame, request.overlaySlotBase)
+                ? ReadFrameTextures(addresses, 1u << overrides.frame, drawBinding)
                 : FrameTextures{};
         const PaintDrawCache::FrameRange whole{overrides.frame, 0, static_cast<uint32_t>(output.size())};
-        Submit(request, setup, output, std::span(&whole, 1), frameTextures);
+        Submit(request, setup, output, std::span(&whole, 1), frameTextures, swap);
         return DrawResult::Handled;
     }
 }

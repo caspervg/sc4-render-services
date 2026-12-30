@@ -1,5 +1,7 @@
 #pragma once
 
+#include <map>
+#include "cGZPersistResourceKey.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +14,7 @@
 #include "TerrainDecalSymbols.h"
 
 class SC4DrawContext;
+class cS3DTextureBinding;
 class cISTETerrain;
 class cISTETerrainView;
 
@@ -259,6 +262,7 @@ namespace TerrainDecal
         Kind kind = Kind::Decal;
         DecalOverrides decal{};
         PaintOverlay paint{};
+        cGZPersistResourceKey textureKey{};
     };
 
     // Implemented by the service that owns the overlays the renderer customises.
@@ -302,8 +306,17 @@ namespace TerrainDecal
         [[nodiscard]] DrawResult Draw(const DrawRequest& request);
         // Starts the next frame's row budget.
         void BeginFrame() noexcept;
+        // Releases the zoom level textures. Call when the city closes.
+        void ReleaseZoomTextures() noexcept;
 
     private:
+        // The cS3DTextureBinding of the key's texture for the current zoom, or null to keep the overlay's own.
+        [[nodiscard]] const std::byte* ZoomBinding(const cGZPersistResourceKey& key, const DrawRequest& request,
+                                                   const std::byte* slotBinding);
+
+        // By type, group and instance. Null: the game has no such texture.
+        std::map<std::array<uint32_t, 3>, cS3DTextureBinding*> zoomBindings_;
+        uintptr_t releaseTextureBinding_ = 0;
         RendererOptions options_;
         RowBudget rowBudget_;
         ManagedOverlaySource* source_ = nullptr;
