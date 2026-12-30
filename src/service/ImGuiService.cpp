@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <d3d.h>
 #include <exception>
@@ -64,6 +65,21 @@ namespace {
             return false;
         }
 
+        return true;
+    }
+
+    // Borderless below the screen size, SCD3D11 shows the picture scaled up in a second window over the
+    // game window. Raw mouse positions are then in that window's pixels. Maps one to the game window.
+    bool MapScaledMouse(const HWND game, POINT& point) {
+        const auto output = static_cast<HWND>(GetPropA(game, "SCD3D11.OutputWindow"));
+        RECT from{};
+        RECT to{};
+        if (!output || !GetClientRect(output, &from) || !GetClientRect(game, &to) || from.right <= 0 ||
+            from.bottom <= 0) {
+            return false;
+        }
+        point.x = static_cast<LONG>(std::floor(static_cast<double>(point.x) * to.right / from.right));
+        point.y = static_cast<LONG>(std::floor(static_cast<double>(point.y) * to.bottom / from.bottom));
         return true;
     }
 
@@ -411,6 +427,12 @@ void ImGuiService::RenderOverlay_(cIGZGDriver* driver) {
     try {
         inFrame_ = true;
         ImGui_ImplWin32_NewFrame();
+        // The backend reads the cursor itself, unscaled. This later event replaces its position.
+        POINT cursor{};
+        if (GetForegroundWindow() == gameWindow_ && GetCursorPos(&cursor) && ScreenToClient(gameWindow_, &cursor) &&
+            MapScaledMouse(gameWindow_, cursor)) {
+            ImGui::GetIO().AddMousePosEvent(static_cast<float>(cursor.x), static_cast<float>(cursor.y));
+        }
         ImGui_ImplGZGDriver_NewFrame(driver);
         if (BuildFrame_()) {
             ImGui_ImplGZGDriver_RenderDrawData(ImGui::GetDrawData());
@@ -867,7 +889,14 @@ void ImGuiService::RemoveWndProcHook_() {
 
 LRESULT CALLBACK ImGuiService::WndProcHook(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (ImGui::GetCurrentContext() != nullptr) {
-        LRESULT imguiResult = ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
+        // ImGui sees the message before SCD3D11 scales it. The game's procedure still gets it unchanged.
+        LPARAM imguiParam = lParam;
+        POINT point{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+        if (msg == WM_MOUSEMOVE && MapScaledMouse(hWnd, point)) {
+            imguiParam = MAKELPARAM(point.x, point.y);
+        }
+
+        LRESULT imguiResult = ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, imguiParam);
         if (imguiResult) {
             return imguiResult;
         }
