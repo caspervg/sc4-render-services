@@ -46,6 +46,7 @@ namespace TerrainDecal
 
         // The service whose overlays get custom drawing and a draw order.
         void SetOverlaySource(ManagedOverlaySource* source) noexcept;
+        void ReleaseZoomTextures() noexcept { renderer_.ReleaseZoomTextures(); }
 
         // Whether something calls DrawUnderLots after the terrain every time the static view is
         // drawn. Until then, overlays under lots are drawn with the others.

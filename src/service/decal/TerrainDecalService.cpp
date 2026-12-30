@@ -778,6 +778,7 @@ bool TerrainDecalService::ResolveOverlay(const void* const overlayManager,
             return false;
         }
         PopulateOverrides(out.decal, record->state);
+        out.textureKey = record->state.textureKey;
         return true;
     }
 
@@ -785,6 +786,9 @@ bool TerrainDecalService::ResolveOverlay(const void* const overlayManager,
     if (paint == paints_.end()) {
         return false;
     }
+    out.textureKey = target.textureIndex < paint->second.data.style.textureCount
+                         ? paint->second.data.style.textures[target.textureIndex].key
+                         : cGZPersistResourceKey{};
     out.paint = TerrainDecal::PaintOverlay{
         .mesh = paint->second.mesh.get(),
         .style = &paint->second.data.style,
@@ -1081,6 +1085,9 @@ void TerrainDecalService::OnPreCityShutdown_(cIGZMessage2Standard* msg)
     cityLoaded_ = false;
     ClearRuntimeState_(false);
     pendingLoadedDecals_.clear();
+    if (renderHook_) {
+        renderHook_->ReleaseZoomTextures();
+    }
 }
 
 void TerrainDecalService::OnLoad_(cIGZMessage2Standard* const msg)

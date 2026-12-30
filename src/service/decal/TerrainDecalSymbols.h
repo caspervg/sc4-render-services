@@ -25,6 +25,8 @@ namespace TerrainDecal
         uintptr_t setTransparency = 0;
         uintptr_t setTexWrapModes = 0;
         uintptr_t setTexture = 0;
+        // Drops one reference of a cS3DTextureBinding, as the overlay manager does.
+        uintptr_t releaseTextureBinding = 0;
         // cSTEOverlayManager::RedisplayStaticOverlay(int slot), thiscall: the static view draws
         // the overlay's rect again.
         uintptr_t redisplayStaticOverlay = 0;
