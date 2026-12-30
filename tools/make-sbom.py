@@ -6,7 +6,6 @@ submodules the build used instead.
     python tools/make-sbom.py --dll <SC4RenderServices.dll> --version <tag> --output <file.spdx.json>
 """
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -79,13 +78,10 @@ def main():
     commit = git('rev-parse', 'HEAD')
     epoch = int(os.environ.get('SOURCE_DATE_EPOCH') or git('show', '-s', '--format=%ct'))
     created = datetime.fromtimestamp(epoch, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    dll = args.dll.read_bytes()
 
     root = package('SC4RenderServices', args.version.removeprefix('v'), 'LGPL-2.1-only', f'git+{REPO}@{commit}',
                    f'pkg:github/caspervg/sc4-render-services@{commit}')
     root['packageFileName'] = args.dll.name
-    root['checksums'] = [{'algorithm': 'SHA256', 'checksumValue': hashlib.sha256(dll).hexdigest()},
-                         {'algorithm': 'SHA1', 'checksumValue': hashlib.sha1(dll).hexdigest()}]
     root['primaryPackagePurpose'] = 'LIBRARY'
 
     contained = [submodule(*s) for s in SUBMODULES] + [bundled_fmt()]
